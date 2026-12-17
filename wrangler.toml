@@ -1,0 +1,13 @@
+name = "tg-broadcast-bot"
+main = "src/worker.js"
+compatibility_date = "2025-01-01"
+
+# KV برای نگه‌داشتن لیست مشترکین
+[[kv_namespaces]]
+binding = "SUBS"
+id = "01fef5b4cc8f42e99fd27288aedfd0ea"
+
+# Secretها را با دستور زیر تنظیم کنید (در فایل نگذارید):
+#   npx wrangler secret put BOT_TOKEN
+#   npx wrangler secret put ADMIN_ID
+#   npx wrangler secret put WEBHOOK_SECRET
