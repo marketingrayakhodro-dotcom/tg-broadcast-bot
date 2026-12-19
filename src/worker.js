@@ -5,6 +5,7 @@
 const DRAFT_TTL = 86400;
 const WIZ_TTL = 3600;
 const NL = String.fromCharCode(10);
+const HOOK_FLAG = 'cfg:webhook_v3';
 
 const FOOTER = [
   'اعلام قیمت و تماس:',
@@ -13,7 +14,7 @@ const FOOTER = [
   '+989367216605',
   '.',
   '.',
-  'رایـا خـودرو',
+  '<b>رایـا خـودرو</b>',
   'اعتمـــاد ارزشمـــند اســـت',
   'rayakhodro.com'
 ].join(NL);
@@ -25,6 +26,10 @@ const FIELDS = [
   { key: 'model', label: 'مدل خودرو' },
   { key: 'color', label: 'رنگ خودرو' }
 ];
+
+const START_KEYBOARD = {
+  inline_keyboard: [[{ text: '🚗 شروع', callback_data: 'wiz:start' }]]
+};
 
 export default {
   async fetch(request, env, ctx) {
@@ -58,16 +63,50 @@ export default {
   }
 };
 
+/* ---------- telegram ---------- */
+
+async function tg(env, method, payload) {
+  const res = await fetch('https://api.telegram.org/bot' + env.BOT_TOKEN + '/' + method, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload || {})
+  });
+  try {
+    return await res.json();
+  } catch (e) {
+    return { ok: false, description: 'bad response' };
+  }
+}
+
 function setWebhook(env, hookUrl) {
   return tg(env, 'setWebhook', { url: hookUrl, allowed_updates: ['message', 'callback_query'] });
 }
 
 async function ensureWebhook(env, url) {
-  const flag = await env.SUBS.get('cfg:webhook_v2');
+  const flag = await env.SUBS.get(HOOK_FLAG);
   if (flag) return;
   const res = await setWebhook(env, url.origin + url.pathname);
-  if (res && res.ok) await env.SUBS.put('cfg:webhook_v2', '1');
+  if (res && res.ok) await env.SUBS.put(HOOK_FLAG, '1');
 }
+
+function copyMessage(env, toChatId, draft) {
+  return tg(env, 'copyMessage', {
+    chat_id: toChatId,
+    from_chat_id: draft.from_chat_id,
+    message_id: draft.message_id
+  });
+}
+
+function sendText(env, chatId, text) {
+  return tg(env, 'sendMessage', {
+    chat_id: chatId,
+    text: text,
+    parse_mode: 'HTML',
+    disable_web_page_preview: true
+  });
+}
+
+/* ---------- update router ---------- */
 
 async function handleUpdate(update, env) {
   if (update.callback_query) return handleCallback(update.callback_query, env);
@@ -85,7 +124,8 @@ async function handleUpdate(update, env) {
     if (isAdmin) {
       return tg(env, 'sendMessage', {
         chat_id: chatId,
-        text: 'سلام 👋' + NL + 'ساخت پیام آماده: /new' + NL + 'آمار مشترکین: /stats' + NL + 'راهنما: /help'
+        text: 'سلام 👋' + NL + 'برای ساخت پیام آماده خودرو دکمهٔ «شروع» رو بزنید.' + NL + NL + 'آمار مشترکین: /stats' + NL + 'راهنما: /help',
+        reply_markup: START_KEYBOARD
       });
     }
     return tg(env, 'sendMessage', {
@@ -112,7 +152,7 @@ async function handleUpdate(update, env) {
     return tg(env, 'sendMessage', {
       chat_id: chatId,
       text: [
-        '/new ساخت پیام آماده خودرو (نام، مدل، رنگ، ضرورت خرید)',
+        'دکمهٔ «شروع» یا /new: ساخت پیام آماده خودرو (نام، مدل، رنگ، ضرورت خرید)',
         '/stats آمار مشترکین',
         '/cancel لغو فرم یا پیش‌نویس فعلی',
         '',
@@ -128,16 +168,24 @@ async function handleUpdate(update, env) {
   }
 
   if (text.indexOf('/new') === 0) {
-    await clearDraft(env, chatId);
-    const wiz = { step: 0, data: {} };
-    await saveWizard(env, chatId, wiz);
-    return askStep(env, chatId, wiz);
+    return startWizard(env, chatId);
   }
 
   const wiz = await getWizard(env, chatId);
   if (wiz) return wizardInput(env, chatId, text, wiz);
 
   return createDraft(env, msg);
+}
+
+/* ---------- wizard ---------- */
+
+function startWizard(env, chatId) {
+  return clearDraft(env, chatId).then(function () {
+    const wiz = { step: 0, data: {} };
+    return saveWizard(env, chatId, wiz).then(function () {
+      return askStep(env, chatId, wiz);
+    });
+  });
 }
 
 function getWizard(env, chatId) {
@@ -186,16 +234,28 @@ async function wizardInput(env, chatId, text, wiz) {
   return askStep(env, chatId, wiz);
 }
 
+/* ---------- message builder ---------- */
+
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 function buildMessage(d, urgency) {
   return [
-    'نام خودرو: ' + d.name,
-    'مدل خودرو: ' + d.model,
-    'رنگ خودرو: ' + d.color,
-    'میزان ضرورت در خرید: ' + urgency,
+    '🔴 خریدار  خودروی',
+    'نام خودرو: <b>' + esc(d.name) + '</b>',
+    'مدل خودرو: <b>' + esc(d.model) + '</b>',
+    'رنگ خودرو: <b>' + esc(d.color) + '</b>',
+    '<b>' + esc(urgency) + '</b>',
     '',
     FOOTER
   ].join(NL);
 }
+
+/* ---------- drafts ---------- */
 
 async function createTextDraft(env, chatId, body) {
   await clearDraft(env, chatId);
@@ -205,7 +265,7 @@ async function createTextDraft(env, chatId, body) {
   await env.SUBS.put('draftadmin:' + chatId, token, { expirationTtl: DRAFT_TTL });
 
   const count = await countSubscribers(env);
-  const preview = await tg(env, 'sendMessage', { chat_id: chatId, text: body });
+  const preview = await sendText(env, chatId, body);
 
   if (!preview.ok) {
     return tg(env, 'sendMessage', {
@@ -264,163 +324,167 @@ async function createDraft(env, msg) {
   });
 }
 
-async function clearDraft(env, chatId) {
-  const prev = await env.SUBS.get('draftadmin:' + chatId);
-  if (!prev) return;
-  await env.SUBS.delete('draft:' + prev);
-  await env.SUBS.delete('draftadmin:' + chatId);
+function clearDraft(env, chatId) {
+  return env.SUBS.get('draftadmin:' + chatId).then(function (token) {
+    if (!token) return null;
+    return env.SUBS.delete('draft:' + token).then(function () {
+      return env.SUBS.delete('draftadmin:' + chatId);
+    });
+  });
 }
 
-async function handleCallback(cq, env) {
-  const fromId = String((cq.from && cq.from.id) || '');
+/* ---------- callbacks ---------- */
 
-  if (fromId !== String(env.ADMIN_ID)) {
-    return tg(env, 'answerCallbackQuery', {
-      callback_query_id: cq.id,
-      text: 'فقط مدیر می‌تونه تأیید کنه.',
-      show_alert: true
+async function handleCallback(cq, env) {
+  const chatId = cq.message && cq.message.chat ? cq.message.chat.id : null;
+  const userId = cq.from ? cq.from.id : null;
+  const data = cq.data || '';
+
+  await tg(env, 'answerCallbackQuery', { callback_query_id: cq.id });
+
+  if (!chatId) return;
+
+  if (String(userId) !== String(env.ADMIN_ID)) {
+    return tg(env, 'sendMessage', { chat_id: chatId, text: 'این ربات فقط پیام‌های مدیر را منتشر می‌کند.' });
+  }
+
+  if (data === 'wiz:start') {
+    return startWizard(env, chatId);
+  }
+
+  if (data.indexOf('urg:') === 0) {
+    const urgency = URGENCY[Number(data.slice(4))];
+    const wiz = await getWizard(env, chatId);
+    if (!wiz || !urgency) {
+      return tg(env, 'sendMessage', { chat_id: chatId, text: 'فرم منقضی شده. دکمهٔ «شروع» رو بزنید.' });
+    }
+    await clearWizard(env, chatId);
+    return createTextDraft(env, chatId, buildMessage(wiz.data, urgency));
+  }
+
+  if (data.indexOf('ok:') === 0) {
+    const token = data.slice(3);
+    const owner = await env.SUBS.get('draftadmin:' + chatId);
+    if (owner !== token) {
+      return tg(env, 'sendMessage', { chat_id: chatId, text: 'این پیش‌نویس معتبر نیست یا منقضی شده.' });
+    }
+    const raw = await env.SUBS.get('draft:' + token);
+    if (!raw) {
+      return tg(env, 'sendMessage', { chat_id: chatId, text: 'پیش‌نویس پیدا نشد. دوباره بسازید.' });
+    }
+
+    let draft;
+    try { draft = JSON.parse(raw); } catch (e) { draft = null; }
+    if (!draft) {
+      return tg(env, 'sendMessage', { chat_id: chatId, text: 'پیش‌نویس خراب است. دوباره بسازید.' });
+    }
+
+    const total = await countSubscribers(env);
+    await tg(env, 'sendMessage', { chat_id: chatId, text: '⏳ در حال ارسال به ' + total + ' نفر…' });
+
+    const r = await broadcast(env, draft);
+
+    await env.SUBS.delete('draft:' + token);
+    await env.SUBS.delete('draftadmin:' + chatId);
+
+    return tg(env, 'sendMessage', {
+      chat_id: chatId,
+      text: '✅ ارسال تمام شد.' + NL + 'موفق: ' + r.sent + NL + 'ناموفق: ' + r.failed + NL + 'حذف‌شده (بلاک): ' + r.removed
     });
   }
 
-  const bits = String(cq.data || '').split(':');
-  const action = bits[0];
-  const token = bits[1] || '';
-
-  if (action === 'urg') {
-    const idx = parseInt(bits[1], 10);
-    const wiz = await getWizard(env, fromId);
-    if (!wiz || wiz.step < FIELDS.length || !URGENCY[idx]) {
-      await tg(env, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'این فرم منقضی شده. با /new شروع کنید.', show_alert: true });
-      return;
-    }
-    await tg(env, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'در حال ساخت پیش‌نمایش…' });
-    if (cq.message) {
-      await tg(env, 'editMessageText', {
-        chat_id: cq.message.chat.id,
-        message_id: cq.message.message_id,
-        text: '⏳ ضرورت خرید: ' + URGENCY[idx],
-        reply_markup: { inline_keyboard: [] }
-      });
-    }
-    await clearWizard(env, fromId);
-    return createTextDraft(env, fromId, buildMessage(wiz.data, URGENCY[idx]));
-  }
-
-  if (action === 'no') {
+  if (data.indexOf('no:') === 0) {
+    const token = data.slice(3);
     await env.SUBS.delete('draft:' + token);
-    await env.SUBS.delete('draftadmin:' + fromId);
-    await tg(env, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'لغو شد.' });
-    return editControl(env, cq, '❌ لغو شد — هیچ پیامی ارسال نشد.');
+    await env.SUBS.delete('draftadmin:' + chatId);
+    return tg(env, 'sendMessage', { chat_id: chatId, text: '🗑 لغو شد. هیچ پیامی ارسال نشد.' });
+  }
+}
+
+/* ---------- broadcast ---------- */
+
+function sleep(ms) {
+  return new Promise(function (r) { setTimeout(r, ms); });
+}
+
+async function broadcast(env, draft) {
+  const ids = await listSubscribers(env);
+  let sent = 0;
+  let failed = 0;
+  let removed = 0;
+
+  for (let i = 0; i < ids.length; i++) {
+    const chatId = ids[i];
+    let res = await deliver(env, chatId, draft);
+
+    if (res && res.ok) {
+      sent++;
+    } else if (res && res.error_code === 429) {
+      const wait = ((res.parameters && res.parameters.retry_after) || 3) * 1000;
+      await sleep(Math.min(wait, 10000));
+      res = await deliver(env, chatId, draft);
+      if (res && res.ok) sent++;
+      else failed++;
+    } else if (res && res.error_code === 403) {
+      await env.SUBS.delete('u:' + chatId);
+      removed++;
+    } else {
+      failed++;
+    }
+
+    await sleep(50);
   }
 
-  if (action !== 'ok') {
-    return tg(env, 'answerCallbackQuery', { callback_query_id: cq.id });
-  }
-
-  const raw = await env.SUBS.get('draft:' + token);
-  if (!raw) {
-    await tg(env, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'این پیش‌نویس منقضی شده.', show_alert: true });
-    return editControl(env, cq, '⌛️ پیش‌نویس منقضی شده — دوباره پیام رو بفرستید.');
-  }
-
-  await tg(env, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'در حال ارسال…' });
-  await editControl(env, cq, '⏳ در حال ارسال…');
-
-  const draft = JSON.parse(raw);
-  const result = await broadcast(env, draft);
-
-  await env.SUBS.delete('draft:' + token);
-  await env.SUBS.delete('draftadmin:' + fromId);
-
-  return editControl(env, cq, '📤 ارسال شد' + NL + '✅ موفق: ' + result.sent + NL + '🚫 بلاک/حذف: ' + result.removed + NL + '⚠️ خطا: ' + result.failed);
+  return { sent: sent, failed: failed, removed: removed, total: ids.length };
 }
 
-async function editControl(env, cq, text) {
-  const m = cq.message;
-  if (!m) return;
-  const r = await tg(env, 'editMessageText', {
-    chat_id: m.chat.id,
-    message_id: m.message_id,
-    text: text,
-    reply_markup: { inline_keyboard: [] }
-  });
-  if (!r.ok) return tg(env, 'sendMessage', { chat_id: m.chat.id, text: text });
-  return r;
+function deliver(env, chatId, draft) {
+  if (draft.type === 'text') return sendText(env, chatId, draft.text);
+  return copyMessage(env, chatId, draft);
 }
 
-function randomToken() {
-  const bytes = new Uint8Array(8);
-  crypto.getRandomValues(bytes);
-  let out = '';
-  for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, '0');
-  return out;
-}
+/* ---------- storage ---------- */
 
-function tg(env, method, payload) {
-  return fetch('https://api.telegram.org/bot' + env.BOT_TOKEN + '/' + method, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload)
-  }).then(function (r) { return r.json(); }).catch(function (e) { return { ok: false, description: String(e) }; });
-}
-
-function copyMessage(env, chatId, draft) {
-  return tg(env, 'copyMessage', { chat_id: chatId, from_chat_id: draft.from_chat_id, message_id: draft.message_id });
-}
-
-function json(obj) {
-  return new Response(JSON.stringify(obj), { headers: { 'content-type': 'application/json; charset=utf-8' } });
-}
-
-async function saveSubscriber(env, chatId, from) {
-  await env.SUBS.put(
-    'u:' + chatId,
-    JSON.stringify({
-      id: chatId,
-      username: from.username || null,
-      first_name: from.first_name || null,
-      joined_at: new Date().toISOString()
-    })
-  );
+function saveSubscriber(env, chatId, from) {
+  return env.SUBS.put('u:' + chatId, JSON.stringify({
+    id: chatId,
+    username: from.username || null,
+    first_name: from.first_name || null,
+    joined_at: new Date().toISOString()
+  }));
 }
 
 async function listSubscribers(env) {
-  const keys = [];
-  let cursor;
+  const out = [];
+  let cursor = null;
   do {
     const page = await env.SUBS.list({ prefix: 'u:', cursor: cursor });
-    keys.push.apply(keys, page.keys.map(function (k) { return k.name; }));
+    for (let i = 0; i < page.keys.length; i++) {
+      out.push(page.keys[i].name.slice(2));
+    }
     cursor = page.list_complete ? null : page.cursor;
   } while (cursor);
-  return keys;
+  return out;
 }
 
 async function countSubscribers(env) {
   return (await listSubscribers(env)).length;
 }
 
-async function broadcast(env, draft) {
-  const keys = await listSubscribers(env);
-  let sent = 0;
-  let removed = 0;
-  let failed = 0;
+/* ---------- utils ---------- */
 
-  for (const key of keys) {
-    const chatId = key.slice(2);
-    const res = draft.type === 'text'
-      ? await tg(env, 'sendMessage', { chat_id: chatId, text: draft.text })
-      : await copyMessage(env, chatId, draft);
-
-    if (res.ok) { sent++; continue; }
-
-    const desc = String(res.description || '');
-    if (res.error_code === 403 || desc.indexOf('blocked') >= 0 || desc.indexOf('chat not found') >= 0 || desc.indexOf('deactivated') >= 0) {
-      await env.SUBS.delete(key);
-      removed++;
-    } else {
-      failed++;
-    }
+function randomToken() {
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) {
+    s += bytes[i].toString(16).padStart(2, '0');
   }
+  return s;
+}
 
-  return { sent: sent, removed: removed, failed: failed };
+function json(obj) {
+  return new Response(JSON.stringify(obj), {
+    headers: { 'content-type': 'application/json; charset=utf-8' }
+  });
 }
